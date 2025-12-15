@@ -1,0 +1,420 @@
+// Prisma Schema for PhishCamp
+// Multi-tenant SaaS Phishing Campaign Platform
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// AUTHENTICATION & ORGANIZATIONS
+// ============================================
+
+model User {
+  id              String   @id @default(uuid())
+  email           String   @unique
+  passwordHash    String   @map("password_hash")
+  name            String?
+  avatarUrl       String?  @map("avatar_url")
+  emailVerifiedAt DateTime? @map("email_verified_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  memberships     OrganizationMember[]
+  invitedMembers  OrganizationMember[] @relation("InvitedBy")
+  refreshTokens   RefreshToken[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String   @map("user_id")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_tokens")
+}
+
+model Organization {
+  id        String           @id @default(uuid())
+  name      String
+  slug      String           @unique
+  plan      OrganizationPlan @default(FREE)
+  settings  Json             @default("{}")
+  createdAt DateTime         @default(now()) @map("created_at")
+  updatedAt DateTime         @updatedAt @map("updated_at")
+
+  // Relations
+  members       OrganizationMember[]
+  projects      Project[]
+  targetGroups  TargetGroup[]
+  targets       Target[]
+  emailTemplates EmailTemplate[]
+  landingPages  LandingPage[]
+  campaigns     Campaign[]
+  domains       Domain[]
+  smtpConfigs   SmtpConfig[]
+
+  @@map("organizations")
+}
+
+model OrganizationMember {
+  id             String         @id @default(uuid())
+  organizationId String         @map("organization_id")
+  userId         String         @map("user_id")
+  role           MemberRole     @default(MEMBER)
+  invitedById    String?        @map("invited_by")
+  joinedAt       DateTime       @default(now()) @map("joined_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  invitedBy    User?        @relation("InvitedBy", fields: [invitedById], references: [id])
+
+  @@unique([organizationId, userId])
+  @@map("organization_members")
+}
+
+enum OrganizationPlan {
+  FREE
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+// ============================================
+// PROJECTS & CAMPAIGNS
+// ============================================
+
+model Project {
+  id             String        @id @default(uuid())
+  organizationId String        @map("organization_id")
+  name           String
+  description    String?
+  clientName     String?       @map("client_name")
+  status         ProjectStatus @default(ACTIVE)
+  settings       Json          @default("{}")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  campaigns    Campaign[]
+  targetGroups TargetGroup[]
+
+  @@index([organizationId])
+  @@map("projects")
+}
+
+enum ProjectStatus {
+  ACTIVE
+  COMPLETED
+  ARCHIVED
+}
+
+model Campaign {
+  id               String         @id @default(uuid())
+  organizationId   String         @map("organization_id")
+  projectId        String?        @map("project_id")
+  name             String
+  
+  // Configuration
+  emailTemplateId  String?        @map("email_template_id")
+  landingPageId    String?        @map("landing_page_id")
+  smtpConfigId     String?        @map("smtp_config_id")
+  targetGroupId    String?        @map("target_group_id")
+  
+  // GoPhish sync
+  gophishCampaignId Int?          @map("gophish_campaign_id")
+  gophishInstanceId String?       @map("gophish_instance_id")
+  
+  // Scheduling
+  status           CampaignStatus @default(DRAFT)
+  scheduledAt      DateTime?      @map("scheduled_at")
+  startedAt        DateTime?      @map("started_at")
+  completedAt      DateTime?      @map("completed_at")
+  
+  // Settings
+  sendByDate       DateTime?      @map("send_by_date")
+  phishingUrl      String?        @map("phishing_url")
+  
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project        Project?        @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  emailTemplate  EmailTemplate?  @relation(fields: [emailTemplateId], references: [id])
+  landingPage    LandingPage?    @relation(fields: [landingPageId], references: [id])
+  smtpConfig     SmtpConfig?     @relation(fields: [smtpConfigId], references: [id])
+  targetGroup    TargetGroup?    @relation(fields: [targetGroupId], references: [id])
+  gophishInstance GoPhishInstance? @relation(fields: [gophishInstanceId], references: [id])
+  results        CampaignResult[]
+
+  @@index([organizationId])
+  @@index([status])
+  @@map("campaigns")
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  RUNNING
+  PAUSED
+  COMPLETED
+}
+
+model CampaignResult {
+  id           String       @id @default(uuid())
+  campaignId   String       @map("campaign_id")
+  targetId     String?      @map("target_id")
+  email        String
+  
+  // Events
+  status       ResultStatus @default(SCHEDULED)
+  sendDate     DateTime?    @map("send_date")
+  openDate     DateTime?    @map("open_date")
+  clickDate    DateTime?    @map("click_date")
+  submitDate   DateTime?    @map("submit_date")
+  reportedDate DateTime?    @map("reported_date")
+  
+  // Captured data
+  submittedData Json?       @map("submitted_data")
+  
+  // Metadata
+  ipAddress    String?      @map("ip_address")
+  userAgent    String?      @map("user_agent")
+  
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  target   Target?  @relation(fields: [targetId], references: [id])
+
+  @@index([campaignId])
+  @@index([status])
+  @@map("campaign_results")
+}
+
+enum ResultStatus {
+  SCHEDULED
+  SENDING
+  SENT
+  OPENED
+  CLICKED
+  SUBMITTED
+  REPORTED
+  ERROR
+}
+
+// ============================================
+// TARGETS
+// ============================================
+
+model TargetGroup {
+  id             String   @id @default(uuid())
+  organizationId String   @map("organization_id")
+  projectId      String?  @map("project_id")
+  name           String
+  description    String?
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  // GoPhish sync
+  gophishGroupId Int?     @map("gophish_group_id")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project      Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  targets      Target[]
+  campaigns    Campaign[]
+
+  @@index([organizationId])
+  @@map("target_groups")
+}
+
+model Target {
+  id             String   @id @default(uuid())
+  organizationId String   @map("organization_id")
+  groupId        String   @map("group_id")
+  email          String
+  firstName      String?  @map("first_name")
+  lastName       String?  @map("last_name")
+  position       String?
+  department     String?
+  metadata       Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  group        TargetGroup      @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  results      CampaignResult[]
+
+  @@unique([organizationId, groupId, email])
+  @@index([organizationId, groupId])
+  @@map("targets")
+}
+
+// ============================================
+// TEMPLATES
+// ============================================
+
+model EmailTemplate {
+  id             String   @id @default(uuid())
+  organizationId String?  @map("organization_id") // NULL = global template
+  name           String
+  subject        String
+  htmlContent    String?  @map("html_content") @db.Text
+  textContent    String?  @map("text_content") @db.Text
+  attachments    Json     @default("[]")
+  isGlobal       Boolean  @default(false) @map("is_global")
+  category       String?
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  // GoPhish sync
+  gophishTemplateId Int?  @map("gophish_template_id")
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  campaigns    Campaign[]
+
+  @@index([organizationId])
+  @@map("email_templates")
+}
+
+model LandingPage {
+  id                 String   @id @default(uuid())
+  organizationId     String?  @map("organization_id") // NULL = global template
+  name               String
+  htmlContent        String   @map("html_content") @db.Text
+  captureCredentials Boolean  @default(true) @map("capture_credentials")
+  capturePasswords   Boolean  @default(false) @map("capture_passwords")
+  redirectUrl        String?  @map("redirect_url")
+  isGlobal           Boolean  @default(false) @map("is_global")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  // GoPhish sync
+  gophishPageId Int?         @map("gophish_page_id")
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  campaigns    Campaign[]
+
+  @@index([organizationId])
+  @@map("landing_pages")
+}
+
+// ============================================
+// SMTP & DOMAIN MANAGEMENT
+// ============================================
+
+model Domain {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  domain         String
+  status         DomainStatus @default(PENDING)
+  dnsRecords     Json?        @map("dns_records") // Required DNS records
+  verifiedAt     DateTime?    @map("verified_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  smtpConfigs  SmtpConfig[]
+
+  @@unique([organizationId, domain])
+  @@map("domains")
+}
+
+enum DomainStatus {
+  PENDING
+  VERIFYING
+  VERIFIED
+  FAILED
+}
+
+model SmtpConfig {
+  id             String     @id @default(uuid())
+  organizationId String     @map("organization_id")
+  name           String
+  type           SmtpType   @default(MANAGED)
+  
+  // For custom SMTP
+  host           String?
+  port           Int?
+  username       String?
+  passwordEncrypted String? @map("password_encrypted")
+  useTls         Boolean    @default(true) @map("use_tls")
+  
+  // For managed SMTP
+  domainId       String?    @map("domain_id")
+  provider       SmtpProvider?
+  
+  // Common
+  fromEmail      String     @map("from_email")
+  fromName       String?    @map("from_name")
+  isVerified     Boolean    @default(false) @map("is_verified")
+  isDefault      Boolean    @default(false) @map("is_default")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  updatedAt      DateTime   @updatedAt @map("updated_at")
+
+  // GoPhish sync
+  gophishProfileId Int?     @map("gophish_profile_id")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  domain       Domain?      @relation(fields: [domainId], references: [id])
+  campaigns    Campaign[]
+
+  @@index([organizationId])
+  @@map("smtp_configs")
+}
+
+enum SmtpType {
+  MANAGED
+  CUSTOM
+}
+
+enum SmtpProvider {
+  SES
+  MAILGUN
+  SENDGRID
+}
+
+// ============================================
+// GOPHISH INSTANCES
+// ============================================
+
+model GoPhishInstance {
+  id               String                @id @default(uuid())
+  name             String
+  url              String
+  apiKeyEncrypted  String                @map("api_key_encrypted")
+  isShared         Boolean               @default(true) @map("is_shared")
+  organizationId   String?               @map("organization_id") // NULL if shared
+  status           GoPhishInstanceStatus @default(ACTIVE)
+  maxCampaigns     Int                   @default(100) @map("max_campaigns")
+  currentCampaigns Int                   @default(0) @map("current_campaigns")
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
+
+  campaigns Campaign[]
+
+  @@map("gophish_instances")
+}
+
+enum GoPhishInstanceStatus {
+  ACTIVE
+  MAINTENANCE
+  OFFLINE
+}
